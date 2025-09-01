@@ -1,14 +1,15 @@
 package com.mycompany.httpserver1;
 
 import java.io.*;
-import java.lang.reflect.Method;
+import java.lang.reflect.*;
 import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 
 public class Httpserverasync {
-    public static Map<String, Method> services = new HashMap<>();
+    private static Map<String, MethodHandler> services = new HashMap<>();
+
     private int port;
     private ExecutorService executor = Executors.newFixedThreadPool(8);
 
@@ -22,28 +23,46 @@ public class Httpserverasync {
             while (true) {
                 Socket clientSocket = serverSocket.accept();
                 executor.submit(() -> handleClient(clientSocket));
-
             }
         } catch (IOException e) {
             e.printStackTrace();
         }
     }
-    public static void loadComponents(String args) {
-        System.out.println("Loading components from " + args);
-        try{
-            Class c = Class.forName(args);
-            if(c.isAnnotationPresent(RestController.class)){
+
+    public static class MethodHandler {
+        Object controller;
+        Method method;
+
+        MethodHandler(Object controller, Method method) {
+            this.controller = controller;
+            this.method = method;
+        }
+    }
+
+    public static void loadComponents(String[] args) {
+        System.out.println("Loading components from " + args[0]);
+        try {
+            Class<?> c = Class.forName(args[0]);
+            System.out.println("Loaded component: " + c.getName());
+
+
+            if (c.isAnnotationPresent(RestController.class)) {
+                Object controllerInstance = c.getDeclaredConstructor().newInstance();
                 Method[] methods = c.getDeclaredMethods();
-                System.out.println(methods.length);
-                for(Method method : methods){
-                    if (method.isAnnotationPresent(GetMapping.class)){
-                        System.out.println(methods.length);
+
+
+                System.out.println("Found " + methods.length + " methods");
+
+                for (Method method : methods) {
+                    if (method.isAnnotationPresent(GetMapping.class)) {
                         String mapping = method.getAnnotation(GetMapping.class).value();
-                        services.put(mapping, method);
+                        System.out.println("Mapping found: " + mapping);
+
+                        services.put(mapping, new MethodHandler(controllerInstance, method));
                     }
                 }
             }
-        }catch (ClassNotFoundException ex) {
+        } catch (Exception ex) {
             ex.printStackTrace();
         }
     }
@@ -58,19 +77,22 @@ public class Httpserverasync {
             String[] parts = line.split(" ");
             String method = parts[0];
             String fullPath = parts[1];
-            String path = fullPath.split("\\?")[0];
+            String path = fullPath.split("\\?")[0]; // quitamos query
             Map<String, String> queryParams = parseQuery(fullPath);
 
-            HttpRequest request = new HttpRequest(method, path, queryParams);
             HttpResponse response = new HttpResponse();
 
-            var handler = Service.match(method, path);
-
+            MethodHandler handler = services.get(path);
             if (handler != null) {
-                String body = handler.apply(request, response);
-                response.setBody(body);
+                try {
+                    Object result = invokeHandler(handler, queryParams);
+                    response.setBody(result.toString());
+                } catch (Exception e) {
+                    response.setStatus(500);
+                    response.setBody("500 Internal Server Error\n" + e.getMessage());
+                    e.printStackTrace();
+                }
             } else {
-                // Servir archivos estáticos
                 Path filePath = Paths.get(Service.getStaticFolder(), path);
                 if (Files.exists(filePath) && !Files.isDirectory(filePath)) {
                     String content = Files.readString(filePath);
@@ -89,6 +111,24 @@ public class Httpserverasync {
         }
     }
 
+    private Object invokeHandler(MethodHandler handler, Map<String, String> queryParams) throws Exception {
+        Method method = handler.method;
+        Object controller = handler.controller;
+
+        Parameter[] parameters = method.getParameters();
+        Object[] args = new Object[parameters.length];
+
+        for (int i = 0; i < parameters.length; i++) {
+            if (parameters[i].isAnnotationPresent(RequestParam.class)) {
+                RequestParam rp = parameters[i].getAnnotation(RequestParam.class);
+                String value = queryParams.getOrDefault(rp.value(), rp.defaultValue());
+                args[i] = value; // Por ahora soportamos solo String
+            }
+        }
+
+        return method.invoke(controller, args);
+    }
+
     private Map<String, String> parseQuery(String fullPath) {
         Map<String, String> query = new HashMap<>();
         if (fullPath.contains("?")) {
@@ -97,6 +137,8 @@ public class Httpserverasync {
                 String[] kv = param.split("=");
                 if (kv.length == 2) {
                     query.put(kv[0], kv[1]);
+                } else if (kv.length == 1) {
+                    query.put(kv[0], "");
                 }
             }
         }

@@ -7,4 +7,6 @@ public class HelloController {
     public static String index() {
         return "Greetings from Spring Boot!";
     }
+
+
 }
